@@ -5,11 +5,9 @@ Reusable Claude Code audit automation for GitHub repositories.
 This repository packages:
 
 - `.github/workflows/biweekly-audit.yml` - scheduled and manual architecture / tech debt audit workflow.
-- `.claude/skills/improve-codebase-architecture` - architecture review skill used by the workflow.
-- `.claude/skills/tech-debt-audit` - tech debt audit skill used by the workflow.
-- `.claude/skills/resolve-audit` - operator-invoked follow-up skill for turning audit issue findings into a PR.
-- `.claude/skills/tdd` - required by `resolve-audit` for behavior-changing findings.
-- `scripts/install-audit.ps1` and `scripts/install-audit.sh` - installers that copy the workflow and skills into a target repository.
+- `scripts/install-audit.ps1` and `scripts/install-audit.sh` - installers that copy the workflow into a target repository.
+
+The skills themselves live in [115dkk/agent-skills](https://github.com/115dkk/agent-skills) as the `115dkk-skills` plugin: `improve-codebase-architecture` and `tech-debt-audit`, which the workflow runs, and `resolve-audit` and `tdd`, which you run afterwards. The workflow installs the plugin's latest version on every run, so a fix to a skill reaches every repository's next audit without reinstalling anything. Earlier versions of this repository copied the skills into each target repository instead; see [Upgrading](#upgrading-from-an-install-with-skill-copies).
 
 ## Install
 
@@ -25,7 +23,11 @@ or:
 ./scripts/install-audit.sh /path/to/your-project
 ```
 
-Then commit the copied files in the target repository.
+Then commit the workflow in the target repository.
+
+### Upgrading from an install with skill copies
+
+If the target repository has `.claude/skills/improve-codebase-architecture`, `tech-debt-audit`, `resolve-audit` or `tdd` from an earlier install, the installer stops and lists them. Re-run it with `-Force` (PowerShell) or `FORCE=1` (bash): it overwrites the workflow and deletes those copies. Commit both changes. Until a repository is upgraded, its audits keep running the old copies.
 
 ## Required GitHub Settings
 
@@ -44,20 +46,28 @@ The workflow uses Claude Code subscription OAuth allocation. It unsets `ANTHROPI
 The workflow:
 
 1. Skips if no non-documentation code changed since the last `audit/*` tag.
-2. Installs the bundled architecture and tech debt skills into `$HOME/.claude/skills`.
-3. Runs one Claude Code session that creates:
+2. Installs the `115dkk-skills` plugin from `115dkk/agent-skills` and records its version in the issue.
+3. Places the previous `TECH_DEBT_AUDIT.md` in the repository root, taken from the artifact of the newest successful audit on the same branch, so the tech debt audit compares against it and keeps finding IDs stable. A `TECH_DEBT_AUDIT.md` committed in the repository is used instead when it was committed after that audit ran.
+4. Runs one Claude Code session that creates:
    - `ARCHITECTURE_AUDIT.md`
    - `TECH_DEBT_AUDIT.md`
    - `combined-audit-report.md`
    - `change-summary.txt`
    - `issue-body.md`
-4. Creates a GitHub issue and posts each report file as chunked comments.
-5. Uploads the same files as an Actions artifact.
-6. Tags the commit with `audit/<timestamp>` only after a successful audit.
+5. Creates a GitHub issue and posts each report file as chunked comments.
+6. Uploads the same files as an Actions artifact.
+7. Tags the commit with `audit/<timestamp>` only after a successful audit.
+
+The change summary lists documents and agent instruction files (`CLAUDE.md`, `AGENTS.md`) as well as code, because the tech debt audit checks them against the code. Changes to those files alone still do not start an audit.
 
 ## Resolve Audit
 
-After an audit issue is created, invoke `/resolve-audit` in an agent session and give it the issue number.
+After an audit issue is created, run `/115dkk-skills:resolve-audit` in a Claude Code session with the plugin installed, and give it the issue number:
+
+```
+/plugin marketplace add 115dkk/agent-skills
+/plugin install 115dkk-skills@115dkk
+```
 
 The skill intentionally requires a classification confirmation step before code changes. It separates findings into:
 

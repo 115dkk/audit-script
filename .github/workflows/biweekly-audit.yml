@@ -2,7 +2,8 @@
 # Biweekly Architecture & Tech Debt Audit (통합 워크플로)
 # ──────────────────────────────────────────────────────────────
 #
-# 격주로 /improve-codebase-architecture + /tech-debt-audit를
+# 격주로 /115dkk-skills:improve-codebase-architecture와
+# /115dkk-skills:tech-debt-audit를
 # 단일 claude -p 세션에서 실행합니다.
 # 직전 감사 이후 코드 변경이 없으면(문서 등 제외) 실행하지 않습니다.
 #
@@ -14,7 +15,14 @@
 #      Settings > Secrets에 CLAUDE_CODE_OAUTH_TOKEN 등록
 #   2. Settings > Actions > Workflow permissions를
 #      "Read and write permissions"로 설정
-#   3. 두 스킬은 이 repo의 .claude/skills에서 CI가 설치합니다
+#   3. 스킬은 저장소에 복사해 두지 않습니다. CI가 실행할 때마다
+#      115dkk/agent-skills의 115dkk-skills 플러그인 최신판을 설치합니다
+#
+# 기준 보고서:
+#   같은 브랜치에서 직전에 성공한 감사의 artifact에서 TECH_DEBT_AUDIT.md를
+#   받아 저장소 루트에 둡니다. tech-debt-audit는 이 파일을 직전 감사로 읽고
+#   항목 ID를 이어 씁니다. 저장소에 커밋된 TECH_DEBT_AUDIT.md가 그 감사보다
+#   나중에 커밋되었으면 커밋된 파일을 씁니다.
 #
 # 주의:
 #   ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN이 있으면 Claude Code는
@@ -41,6 +49,8 @@ on:
 permissions:
   contents: write
   issues: write
+  # 직전 감사의 artifact를 받는 데 필요합니다.
+  actions: read
 
 jobs:
   # ── 1단계: 코드 변경 감지 ──────────────────────────────────
@@ -135,16 +145,29 @@ jobs:
         run: npm install -g @anthropic-ai/claude-code
 
       - name: Install audit skills
+        id: skills
         run: |
-          install -d "$HOME/.claude/skills"
-          cp -R .claude/skills/improve-codebase-architecture "$HOME/.claude/skills/"
-          cp -R .claude/skills/tech-debt-audit "$HOME/.claude/skills/"
+          # The skills come from the 115dkk-skills plugin at its latest
+          # version, so a fix there reaches every repository's next audit
+          # without copying files into it.
+          claude plugin marketplace add 115dkk/agent-skills
+          claude plugin install 115dkk-skills@115dkk
 
-          test -f "$HOME/.claude/skills/improve-codebase-architecture/SKILL.md"
-          test -f "$HOME/.claude/skills/tech-debt-audit/SKILL.md"
+          PLUGIN=$(claude plugin list --json | jq -c '.[] | select(.id == "115dkk-skills@115dkk")')
+          INSTALL_PATH=$(jq -r '.installPath // empty' <<<"$PLUGIN")
+          VERSION=$(jq -r '.version // "unknown"' <<<"$PLUGIN")
+          if [ -z "$INSTALL_PATH" ]; then
+            echo "::error::115dkk-skills@115dkk did not install."
+            exit 1
+          fi
+          for skill in improve-codebase-architecture tech-debt-audit; do
+            test -f "$INSTALL_PATH/skills/$skill/SKILL.md"
+          done
 
-          echo "Installed Claude audit skills:"
-          find "$HOME/.claude/skills" -maxdepth 2 -name SKILL.md -print
+          COMMIT=$(jq -r '.plugins["115dkk-skills@115dkk"][0].gitCommitSha // empty' \
+            "$HOME/.claude/plugins/installed_plugins.json" 2>/dev/null | cut -c1-7 || true)
+          echo "version=${VERSION}${COMMIT:+ (${COMMIT})}" >> "$GITHUB_OUTPUT"
+          echo "Installed 115dkk-skills ${VERSION}${COMMIT:+ (${COMMIT})} at ${INSTALL_PATH}"
 
       - name: Verify Claude subscription credentials
         run: |
@@ -166,16 +189,70 @@ jobs:
           if [ -n "$LAST_REF" ]; then
             echo "## 변경된 파일 목록" > change-summary.txt
             echo "" >> change-summary.txt
+            # Documents and agent instructions (CLAUDE.md, AGENTS.md) stay in
+            # the list: the tech debt audit checks them against the code.
             git diff --stat "$LAST_REF"..HEAD \
-              -- '.' ':!*.md' ':!*.txt' ':!*.rst' ':!*.ipynb' ':!docs/**' \
+              -- '.' ':!*.ipynb' \
               >> change-summary.txt 2>/dev/null || true
           else
             echo "첫 감사 실행입니다." > change-summary.txt
           fi
 
+      - name: Place the previous tech debt audit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # A TECH_DEBT_AUDIT.md committed in the repository is the baseline
+          # unless a run after that commit left a report: then that report
+          # is, so finding IDs carry on from the newest audit.
+          TRACKED_AT=0
+          if git ls-files --error-unmatch TECH_DEBT_AUDIT.md >/dev/null 2>&1; then
+            TRACKED_AT=$(git log -1 --format=%ct -- TECH_DEBT_AUDIT.md)
+          fi
+
+          # Only runs on this branch count. Runs whose audit job was skipped
+          # also succeed but have no artifact, so look back through the
+          # newest 100 until one has the report.
+          RUNS=$(gh api -X GET \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/biweekly-audit.yml/runs" \
+            -f status=success -f branch="${GITHUB_REF_NAME}" -f per_page=100 \
+            --jq '.workflow_runs[] | "\(.id) \(.created_at)"' || true)
+          while read -r RUN_ID CREATED_AT <&3; do
+            [ -n "$RUN_ID" ] || continue
+            if [ "$(date -d "$CREATED_AT" +%s)" -le "$TRACKED_AT" ]; then
+              break
+            fi
+            NAME="audit-report-${RUN_ID}"
+            ARTIFACT=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/artifacts" \
+              --jq ".artifacts[] | select(.name == \"${NAME}\" and (.expired | not)) | .id" || true)
+            [ -n "$ARTIFACT" ] || continue
+
+            DIR="${RUNNER_TEMP}/previous-audit"
+            if gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$NAME" --dir "$DIR" \
+              && [ -s "${DIR}/TECH_DEBT_AUDIT.md" ]; then
+              cp "${DIR}/TECH_DEBT_AUDIT.md" TECH_DEBT_AUDIT.md
+              echo "Baseline: TECH_DEBT_AUDIT.md from run ${RUN_ID} (${CREATED_AT})."
+              exit 0
+            fi
+          done 3<<< "$RUNS"
+
+          if [ "$TRACKED_AT" -gt 0 ]; then
+            echo "Baseline: the TECH_DEBT_AUDIT.md committed in this repository."
+          else
+            echo "No earlier tech debt audit found; this audit runs without a baseline."
+          fi
+
       - name: Run combined audit
         run: |
           unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
+
+          # A report file can already be here (the baseline placed above, or
+          # one committed in the repository), so a file that exists after the
+          # run does not prove the run wrote it. Writing the file changes its
+          # modification time even when the content comes out the same.
+          stamp_of() { if [ -f "$1" ]; then stat -c '%y' "$1"; fi; }
+          ARCH_BEFORE=$(stamp_of ARCHITECTURE_AUDIT.md)
+          DEBT_BEFORE=$(stamp_of TECH_DEBT_AUDIT.md)
 
           # CLAUDE_CODE_ENABLE_TASKS and CLAUDE_CODE_ENABLE_TODO_TOOLS turn on
           # TaskCreate, TaskUpdate and TaskList, which -p sessions leave off, so
@@ -203,7 +280,7 @@ jobs:
           - Do not pad categories with filler findings.
 
           ── PART 1: Architecture Analysis ──
-          Run /improve-codebase-architecture.
+          Run /115dkk-skills:improve-codebase-architecture.
           Identify specific consolidation and deepening opportunities.
           Because this is CI, write the complete architecture analysis to
           ARCHITECTURE_AUDIT.md in the repository root. Do not leave the
@@ -212,10 +289,11 @@ jobs:
           separator, then proceed immediately to Part 2.
 
           ── PART 2: Tech Debt Audit ──
-          Run /tech-debt-audit.
-          Produce the full TECH_DEBT_AUDIT.md content with severity,
-          effort estimates, and the required 'looks bad but is
-          actually fine' section.
+          Run /115dkk-skills:tech-debt-audit.
+          A TECH_DEBT_AUDIT.md already in the repository root is the
+          previous audit: use it as the skill's baseline, then replace
+          it with the new report, written in full to TECH_DEBT_AUDIT.md
+          in the repository root.
           " > combined-audit-report.md 2>&1
           CLAUDE_EXIT=$?
           set -e
@@ -228,6 +306,20 @@ jobs:
 
           if [ "$CLAUDE_EXIT" -eq 0 ] && [ ! -s TECH_DEBT_AUDIT.md ]; then
             echo "::error::Claude audit completed without TECH_DEBT_AUDIT.md."
+            cat combined-audit-report.md
+            exit 1
+          fi
+
+          if [ "$CLAUDE_EXIT" -eq 0 ] && [ -n "$ARCH_BEFORE" ] \
+            && [ "$(stamp_of ARCHITECTURE_AUDIT.md)" = "$ARCH_BEFORE" ]; then
+            echo "::error::Claude audit left the existing ARCHITECTURE_AUDIT.md unchanged instead of writing a new one."
+            cat combined-audit-report.md
+            exit 1
+          fi
+
+          if [ "$CLAUDE_EXIT" -eq 0 ] && [ -n "$DEBT_BEFORE" ] \
+            && [ "$(stamp_of TECH_DEBT_AUDIT.md)" = "$DEBT_BEFORE" ]; then
+            echo "::error::Claude audit left the baseline TECH_DEBT_AUDIT.md unchanged instead of writing a new one."
             cat combined-audit-report.md
             exit 1
           fi
@@ -269,6 +361,7 @@ jobs:
       - name: Create GitHub Issue
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SKILLS_VERSION: ${{ steps.skills.outputs.version }}
         run: |
           DATE=$(date +%Y-%m-%d)
           COUNT="${{ needs.check-changes.outputs.changed_files_count }}"
@@ -278,6 +371,7 @@ jobs:
             echo ""
             echo "변경된 코드 파일: **${COUNT}개**"
             echo "모델: Opus 4.8 · Effort: xhigh · 1M context"
+            echo "스킬: 115dkk-skills ${SKILLS_VERSION:-unknown}"
             echo ""
             echo "이 이슈 본문은 artifact의 \`issue-body.md\`에 해당합니다."
             echo "나머지 감사 산출물은 아래 댓글에 파일별로 전체 게시됩니다."

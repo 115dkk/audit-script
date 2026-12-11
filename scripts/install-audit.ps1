@@ -12,42 +12,46 @@ $workflowSource = Join-Path $SourceRoot ".github\workflows\biweekly-audit.yml"
 $workflowTargetDir = Join-Path $TargetRoot ".github\workflows"
 $workflowTarget = Join-Path $workflowTargetDir "biweekly-audit.yml"
 
-$skillsSource = Join-Path $SourceRoot ".claude\skills"
-$skillsTarget = Join-Path $TargetRoot ".claude\skills"
-
-New-Item -ItemType Directory -Path $workflowTargetDir -Force | Out-Null
-New-Item -ItemType Directory -Path $skillsTarget -Force | Out-Null
-
-if ((Test-Path $workflowTarget) -and -not $Force) {
-    throw "Workflow already exists: $workflowTarget. Re-run with -Force to overwrite."
-}
-
-Copy-Item -LiteralPath $workflowSource -Destination $workflowTarget -Force:$Force
-
-$skills = @(
+# Earlier versions of this installer copied these skills into the target
+# repository. The workflow now installs them from the 115dkk-skills plugin,
+# so those copies are out of date and are removed on a forced reinstall.
+$oldSkills = @(
     "improve-codebase-architecture",
     "tech-debt-audit",
     "resolve-audit",
     "tdd"
 )
-
-foreach ($skill in $skills) {
-    $source = Join-Path $skillsSource $skill
-    $target = Join-Path $skillsTarget $skill
-
-    if ((Test-Path $target) -and -not $Force) {
-        throw "Skill already exists: $target. Re-run with -Force to overwrite."
+$oldSkillPaths = @(
+    foreach ($skill in $oldSkills) {
+        $path = Join-Path $TargetRoot ".claude\skills\$skill"
+        if (Test-Path $path) { $path }
     }
+)
 
-    if (Test-Path $target) {
-        Remove-Item -LiteralPath $target -Recurse -Force
-    }
-
-    Copy-Item -LiteralPath $source -Destination $target -Recurse
+if ((Test-Path $workflowTarget) -and -not $Force) {
+    throw "Workflow already exists: $workflowTarget. Re-run with -Force to overwrite."
 }
 
-Write-Host "Installed audit workflow and skills into $TargetRoot"
+if ($oldSkillPaths.Count -gt 0 -and -not $Force) {
+    $nl = [Environment]::NewLine
+    $list = ($oldSkillPaths | ForEach-Object { "  $_" }) -join $nl
+    throw "Skill copies from an earlier install were found:$nl$list${nl}The workflow now installs the skills from the 115dkk-skills plugin. Re-run with -Force to delete these copies."
+}
+
+New-Item -ItemType Directory -Path $workflowTargetDir -Force | Out-Null
+Copy-Item -LiteralPath $workflowSource -Destination $workflowTarget -Force
+
+foreach ($path in $oldSkillPaths) {
+    Remove-Item -LiteralPath $path -Recurse -Force
+    Write-Host "Removed skill copy from an earlier install: $path"
+}
+
+Write-Host "Installed the audit workflow into $TargetRoot"
 Write-Host "Next steps:"
-Write-Host "  1. Commit .github/workflows/biweekly-audit.yml and .claude/skills/"
+Write-Host "  1. Commit .github/workflows/biweekly-audit.yml (and the removed .claude/skills copies, if any)"
 Write-Host "  2. Add GitHub Actions secret CLAUDE_CODE_OAUTH_TOKEN"
 Write-Host "  3. Set Actions workflow permissions to Read and write"
+Write-Host "  4. To resolve audit issues, install the plugin in Claude Code:"
+Write-Host "       /plugin marketplace add 115dkk/agent-skills"
+Write-Host "       /plugin install 115dkk-skills@115dkk"
+Write-Host "     then run /115dkk-skills:resolve-audit with the issue number"
