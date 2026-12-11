@@ -47,7 +47,7 @@ The workflow:
 
 1. Skips if no non-documentation code changed since the last `audit/*` tag.
 2. Installs the `115dkk-skills` plugin from `115dkk/agent-skills` and records its version in the issue.
-3. Places the previous `TECH_DEBT_AUDIT.md` in the repository root, taken from the newest successful run's artifact, so the tech debt audit compares against it and keeps finding IDs stable. A `TECH_DEBT_AUDIT.md` committed in the repository is used as it is.
+3. Places the previous `TECH_DEBT_AUDIT.md` in the repository root, taken from the artifact of the newest successful audit on the same branch, so the tech debt audit compares against it and keeps finding IDs stable. A `TECH_DEBT_AUDIT.md` committed in the repository is used instead when it was committed after that audit ran.
 4. Runs one Claude Code session that creates:
    - `ARCHITECTURE_AUDIT.md`
    - `TECH_DEBT_AUDIT.md`
