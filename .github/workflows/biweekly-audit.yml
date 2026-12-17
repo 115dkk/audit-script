@@ -21,7 +21,8 @@
 # 기준 보고서:
 #   같은 브랜치에서 직전에 성공한 감사의 artifact에서 TECH_DEBT_AUDIT.md를
 #   받아 저장소 루트에 둡니다. tech-debt-audit는 이 파일을 직전 감사로 읽고
-#   항목 ID를 이어 씁니다. 저장소에 커밋된 TECH_DEBT_AUDIT.md가 그 감사보다
+#   항목 ID를 이어 씁니다. improve-codebase-architecture도 1부에서 이 파일을
+#   읽지만 고치지 않습니다. 저장소에 커밋된 TECH_DEBT_AUDIT.md가 그 감사보다
 #   나중에 커밋되었으면 커밋된 파일을 씁니다.
 #
 # 주의:
@@ -257,12 +258,14 @@ jobs:
           # CLAUDE_CODE_ENABLE_TASKS and CLAUDE_CODE_ENABLE_TODO_TOOLS turn on
           # TaskCreate, TaskUpdate and TaskList, which -p sessions leave off, so
           # the audit can plan its dimensions and work through them in order.
+          # --max-turns 200 is the lowest limit that the repositories running
+          # a copy of this workflow use for the same two skills.
           set +e
           CLAUDE_CODE_ENABLE_TASKS=1 CLAUDE_CODE_ENABLE_TODO_TOOLS=1 claude \
             --model claude-opus-4-8 \
             --effort xhigh \
             --permission-mode auto \
-            --max-turns 100 \
+            --max-turns 200 \
             -p "
           Task tools (TaskCreate, TaskUpdate, TaskList) are available. Before
           each part, create one task per dimension or step it requires, then
@@ -282,9 +285,14 @@ jobs:
           ── PART 1: Architecture Analysis ──
           Run /115dkk-skills:improve-codebase-architecture.
           Identify specific consolidation and deepening opportunities.
+          A TECH_DEBT_AUDIT.md in the repository root is the previous
+          tech debt audit, which the skill may read. Leave it unchanged:
+          it is Part 2's baseline.
           Because this is CI, write the complete architecture analysis to
-          ARCHITECTURE_AUDIT.md in the repository root. Do not leave the
-          detailed report only in a temp file or browser-opened HTML file.
+          ARCHITECTURE_AUDIT.md in the repository root, with every section
+          the skill specifies for its CI report; Part 2 reads it. Do not
+          leave the detailed report only in a temp file or browser-opened
+          HTML file.
           When done, print a Markdown horizontal rule (---) as a
           separator, then proceed immediately to Part 2.
 
@@ -293,7 +301,8 @@ jobs:
           A TECH_DEBT_AUDIT.md already in the repository root is the
           previous audit: use it as the skill's baseline, then replace
           it with the new report, written in full to TECH_DEBT_AUDIT.md
-          in the repository root.
+          in the repository root. ARCHITECTURE_AUDIT.md from Part 1 is
+          the architecture review the skill reads.
           " > combined-audit-report.md 2>&1
           CLAUDE_EXIT=$?
           set -e
