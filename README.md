@@ -33,7 +33,7 @@ If the target repository has `.claude/skills/improve-codebase-architecture`, `te
 
 In the target repository:
 
-1. Add `CLAUDE_CODE_OAUTH_TOKEN` under Settings > Secrets and variables > Actions.
+1. Add `CLAUDE_CODE_OAUTH_TOKEN` under Settings > Secrets and variables > Actions, made with `claude setup-token` while signed in to a subscription account enrolled in Anthropic's Cyber Verification Program (CVP). The audit runs on `claude-mythos-5-2`, which opens only to CVP-covered accounts.
 2. Set Settings > Actions > General > Workflow permissions to `Read and write permissions`.
 3. Ensure Issues are enabled.
 
