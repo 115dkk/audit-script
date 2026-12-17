@@ -7,12 +7,15 @@
 # 단일 claude -p 세션에서 실행합니다.
 # 직전 감사 이후 코드 변경이 없으면(문서 등 제외) 실행하지 않습니다.
 #
-# 모델: Opus 4.8 (1M 컨텍스트, 기본 제공)
+# 모델: claude-mythos-5-2 (1M 컨텍스트)
 # Effort: xhigh
 #
 # 필요 사항:
-#   1. `claude setup-token`으로 구독 OAuth 토큰을 생성한 뒤
-#      Settings > Secrets에 CLAUDE_CODE_OAUTH_TOKEN 등록
+#   1. Anthropic 사이버 검증 프로그램(CVP)에 등록된 구독 계정으로
+#      로그인한 채 `claude setup-token`으로 OAuth 토큰을 만든 뒤
+#      Settings > Secrets에 CLAUDE_CODE_OAUTH_TOKEN 등록. Mythos 5.2는
+#      CVP 적용을 받은 계정에서만 열립니다(mactype_tauri의 감사는 적용 전
+#      2026-10-16에 이 모델 요청이 404로 거부되었습니다).
 #   2. Settings > Actions > Workflow permissions를
 #      "Read and write permissions"로 설정
 #   3. 스킬은 저장소에 복사해 두지 않습니다. CI가 실행할 때마다
@@ -132,6 +135,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      # Claude Code knows this model from 2.1.321 on; the install step below
+      # is unpinned, so every run gets a release that has it.
+      AUDIT_MODEL: claude-mythos-5-2
     steps:
       - uses: actions/checkout@v5
         with:
@@ -260,10 +266,15 @@ jobs:
           # the audit can plan its dimensions and work through them in order.
           # --max-turns 200 is the lowest limit that the repositories running
           # a copy of this workflow use for the same two skills.
+          # availableModels allows the audit model only: if a safeguard would
+          # move the session to another model, the session ends with an error
+          # instead of auditing on, and spending on, a model nobody chose.
+          # Availability fallback is opt-in (--fallback-model) and stays unset.
           set +e
           CLAUDE_CODE_ENABLE_TASKS=1 CLAUDE_CODE_ENABLE_TODO_TOOLS=1 claude \
-            --model claude-opus-4-8 \
+            --model "$AUDIT_MODEL" \
             --effort xhigh \
+            --settings "{\"availableModels\": [\"$AUDIT_MODEL\"]}" \
             --permission-mode auto \
             --max-turns 200 \
             -p "
@@ -379,7 +390,7 @@ jobs:
             echo "# Biweekly Audit: ${DATE}"
             echo ""
             echo "변경된 코드 파일: **${COUNT}개**"
-            echo "모델: Opus 4.8 · Effort: xhigh · 1M context"
+            echo "모델: ${AUDIT_MODEL} · Effort: xhigh · 1M context"
             echo "스킬: 115dkk-skills ${SKILLS_VERSION:-unknown}"
             echo ""
             echo "이 이슈 본문은 artifact의 \`issue-body.md\`에 해당합니다."
